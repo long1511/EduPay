@@ -69,6 +69,8 @@ describe('orders and SePay webhook', () => {
     expect((await sepay(t, order.code, 499_000, { type: 'out' }).expect(200)).body.result).toBe('ignored_outgoing');
     await sepay(t, order.code, 499_000, { key: 'wrong' }).expect(401);
     await t.http().post('/api/payments/sepay/webhook').send({ id: 1, content: order.code, transferType: 'in', transferAmount: 499000 }).expect(401);
+    // Rejected before validation: an empty body with a wrong key is 401, not 400.
+    await t.http().post('/api/payments/sepay/webhook').set('Authorization', 'Apikey wrong').send({}).expect(401);
     expect(await myCourses(student.token)).toHaveLength(0);
   });
 

@@ -1,4 +1,4 @@
-import { Body, Controller, Get, HttpCode, Inject, Param, Post, Headers, UnauthorizedException } from '@nestjs/common';
+import { Body, CanActivate, Controller, ExecutionContext, Get, HttpCode, Inject, Injectable, Param, Post, UnauthorizedException, UseGuards } from '@nestjs/common';
 import { SkipThrottle } from '@nestjs/throttler';
 import { IsIn, IsInt, IsMongoId, IsOptional, IsString, MaxLength, Min } from 'class-validator';
 import { timingSafeEqual } from 'node:crypto';
@@ -19,12 +19,27 @@ export class SepayWebhookDto {
   @IsOptional() @IsString() @MaxLength(100) referenceCode?: string;
 }
 
+/**
+ * Checks "Authorization: Apikey <key>" before anything else runs (guards run before validation pipes),
+ * so an unauthenticated caller learns nothing about the expected payload.
+ */
+@Injectable()
+export class SepayApiKeyGuard implements CanActivate {
+  constructor(@Inject(CONFIG) private readonly cfg: AppConfig) {}
+
+  canActivate(ctx: ExecutionContext): boolean {
+    const given = Buffer.from(String(ctx.switchToHttp().getRequest().headers.authorization ?? ''));
+    const expected = Buffer.from(`Apikey ${this.cfg.sepay.apiKey}`);
+    if (!this.cfg.sepay.apiKey || given.length !== expected.length || !timingSafeEqual(given, expected)) {
+      throw new UnauthorizedException('Invalid API key');
+    }
+    return true;
+  }
+}
+
 @Controller()
 export class OrdersController {
-  constructor(
-    private readonly orders: OrdersService,
-    @Inject(CONFIG) private readonly cfg: AppConfig,
-  ) {}
+  constructor(private readonly orders: OrdersService) {}
 
   @Post('orders')
   async create(@Body() dto: CreateOrderDto, @CurrentUser() user: AuthUser) {
@@ -45,13 +60,9 @@ export class OrdersController {
   @Public()
   @SkipThrottle()
   @HttpCode(200)
+  @UseGuards(SepayApiKeyGuard)
   @Post('payments/sepay/webhook')
-  async sepay(@Headers('authorization') authorization: string | undefined, @Body() body: SepayWebhookDto) {
-    const expected = `Apikey ${this.cfg.sepay.apiKey}`;
-    const given = Buffer.from(authorization ?? '');
-    if (!this.cfg.sepay.apiKey || given.length !== expected.length || !timingSafeEqual(given, Buffer.from(expected))) {
-      throw new UnauthorizedException('Invalid API key');
-    }
+  async sepay(@Body() body: SepayWebhookDto) {
     // SePay expects {success: true} once the event is accepted, whatever the business outcome.
     return { success: true, result: await this.orders.applyPayment(body) };
   }
